@@ -1,6 +1,8 @@
 .{
-    .name = "Zig-AoC-Template",
-    .version = "0.13.0",
+    .name = .advent_of_zig_2026,
+    .version = "0.17.0",
+    .minimum_zig_version = "0.17.0",
+    .fingerprint = 0x837486c4f3739a37,
     .dependencies = .{},
     .paths = .{""},
 }

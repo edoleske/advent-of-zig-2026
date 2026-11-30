@@ -1,23 +1,29 @@
 const std = @import("std");
 const Build = std.Build;
 const CompileStep = std.Build.Step.Compile;
+const ResolvedTarget = std.Build.ResolvedTarget;
+const Optimize = std.builtin.Optimize;
 
 /// set this to true to link libc
 const should_link_libc = false;
 
-const required_zig_version = std.SemanticVersion.parse("0.13.0") catch unreachable;
+const required_zig_version = std.SemanticVersion.parse("0.17.0") catch unreachable;
 
 fn linkObject(b: *Build, obj: *CompileStep) void {
-    if (should_link_libc) obj.linkLibC();
     _ = b;
+    _ = obj;
 
     // Add linking for packages or third party libraries here
+}
+
+fn makeModule(b: *Build, file: []const u8, target: ?ResolvedTarget, mode: ?Optimize) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(file), .target = target, .optimize = mode, .link_libc = if (should_link_libc) true else null });
 }
 
 pub fn build(b: *Build) void {
     if (comptime @import("builtin").zig_version.order(required_zig_version) == .lt) {
         std.debug.print("Warning: Your version of Zig too old. You will need to download a newer build\n", .{});
-        std.os.exit(1);
+        std.process.exit(1);
     }
 
     const target = b.standardTargetOptions(.{});
@@ -27,12 +33,7 @@ pub fn build(b: *Build) void {
     const run_all = b.step("run_all", "Run all days");
 
     const generate = b.step("generate", "Generate stub files from template/template.zig");
-    const build_generate = b.addExecutable(.{
-        .name = "generate",
-        .root_source_file = b.path("template/generate.zig"),
-        .target = target,
-        .optimize = .ReleaseSafe,
-    });
+    const build_generate = b.addExecutable(.{ .name = "generate", .root_module = makeModule(b, "template/generate.zig", target, .ReleaseSafe) });
 
     const run_generate = b.addRunArtifact(build_generate);
     run_generate.setCwd(b.path("")); // This could probably be done in a more idiomatic way
@@ -44,21 +45,12 @@ pub fn build(b: *Build) void {
         const dayString = b.fmt("day{:0>2}", .{day});
         const zigFile = b.fmt("src/{s}.zig", .{dayString});
 
-        const exe = b.addExecutable(.{
-            .name = dayString,
-            .root_source_file = b.path(zigFile),
-            .target = target,
-            .optimize = mode,
-        });
+        const exe = b.addExecutable(.{ .name = dayString, .root_module = makeModule(b, zigFile, target, mode) });
         linkObject(b, exe);
 
         const install_cmd = b.addInstallArtifact(exe, .{});
 
-        const build_test = b.addTest(.{
-            .root_source_file = b.path(zigFile),
-            .target = target,
-            .optimize = mode,
-        });
+        const build_test = b.addTest(.{ .root_module = makeModule(b, zigFile, target, mode) });
         linkObject(b, build_test);
 
         const run_test = b.addRunArtifact(build_test);
@@ -79,9 +71,7 @@ pub fn build(b: *Build) void {
         }
 
         const run_cmd = b.addRunArtifact(exe);
-        if (b.args) |args| {
-            run_cmd.addArgs(args);
-        }
+        run_cmd.addPassthruArgs();
 
         const run_desc = b.fmt("Run {s}", .{dayString});
         const run_step = b.step(dayString, run_desc);
@@ -92,22 +82,14 @@ pub fn build(b: *Build) void {
     // Set up tests for util.zig
     {
         const test_util = b.step("test_util", "Run tests in util.zig");
-        const test_cmd = b.addTest(.{
-            .root_source_file = b.path("src/util.zig"),
-            .target = target,
-            .optimize = mode,
-        });
+        const test_cmd = b.addTest(.{ .root_module = makeModule(b, "src/util.zig", target, mode) });
         linkObject(b, test_cmd);
         test_util.dependOn(&test_cmd.step);
     }
 
     // Set up all tests contained in test_all.zig
     const test_all = b.step("test", "Run all tests");
-    const all_tests = b.addTest(.{
-        .root_source_file = b.path("src/test_all.zig"),
-        .target = target,
-        .optimize = mode,
-    });
+    const all_tests = b.addTest(.{ .root_module = makeModule(b, "src/test_all.zig", target, mode) });
     const run_all_tests = b.addRunArtifact(all_tests);
     test_all.dependOn(&run_all_tests.step);
 }

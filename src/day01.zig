@@ -5,13 +5,41 @@ const Map = std.AutoHashMap;
 const StrMap = std.StringHashMap;
 const BitSet = std.DynamicBitSet;
 
+const expect = std.testing.expect;
+
 const util = @import("util.zig");
 const gpa = util.gpa;
 
 const data = @embedFile("data/day01.txt");
 
+const Day01Error = error{ MissingFirstToken, MissingSecondToken };
+
+fn shared() !u32 {
+    var result: u32 = 0;
+
+    var lines = std.mem.tokenizeAny(u8, data, "\r\n");
+    while (lines.next()) |line| {
+        var it = std.mem.tokenizeAny(u8, line, " \t");
+        const first = it.next() orelse return Day01Error.MissingFirstToken;
+        const second = it.next() orelse return Day01Error.MissingSecondToken;
+
+        const left = try std.fmt.parseInt(i32, first, 10);
+        const right = try std.fmt.parseInt(i32, second, 10);
+
+        result += @abs(left - right);
+    }
+
+    return result;
+}
+
 pub fn main() !void {
-    
+    const result = try shared();
+    std.debug.print("Part 1: {}\n", .{result});
+}
+
+test "proof-of-concept" {
+    const result = try shared();
+    try expect(result == 13);
 }
 
 // Useful stdlib functions

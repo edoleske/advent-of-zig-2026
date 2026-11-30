@@ -1,32 +1,34 @@
 const std = @import("std");
 
 const max_size = 100_000_000;
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa_impl = std.heap.SafeAllocator(.{}){};
+const gpa = gpa_impl.allocator();
 
 const Hash = std.crypto.hash.Md5;
 const hashes_file = "template/hashes.bin";
 
 fn instantiateTemplate(template: []const u8, day: u32) ![]const u8 {
-    var list = std.ArrayList(u8).init(gpa.allocator());
-    errdefer list.deinit();
+    var list: std.ArrayList(u8) = .empty;
+    errdefer list.deinit(gpa);
 
-    try list.ensureTotalCapacity(template.len + 100);
+    try list.ensureTotalCapacity(gpa, template.len + 100);
     var rest: []const u8 = template;
     while (std.mem.indexOfScalar(u8, rest, '$')) |index| {
         try list.appendSlice(rest[0..index]);
-        try std.fmt.format(list.writer(), "{d:0>2}", .{day});
+        var buf: [2]u8 = undefined;
+        try list.appendSlice(gpa, try std.fmt.bufPrint(&buf, "{d:0>2}", .{day}));
         rest = rest[index + 1 ..];
     }
     try list.appendSlice(rest);
-    return list.toOwnedSlice();
+    return list.toOwnedSlice(gpa);
 }
 
-fn readHashes() !*[25][Hash.digest_length]u8 {
-    const hash_bytes = std.fs.cwd().readFileAlloc(gpa.allocator(), hashes_file, 25 * Hash.digest_length) catch |err| switch (err) {
+fn readHashes(dir: std.Io.Dir, io: std.Io) !*[25][Hash.digest_length]u8 {
+    const hash_bytes = dir.readFileAlloc(io, hashes_file, gpa, .limited(25 * Hash.digest_length + 1)) catch |err| switch (err) {
         error.FileTooBig => return error.InvalidFormat,
         else => |e| return e,
     };
-    errdefer gpa.allocator().free(hash_bytes);
+    errdefer gpa.free(hash_bytes);
 
     if (hash_bytes.len != 25 * Hash.digest_length)
         return error.InvalidFormat;
@@ -35,7 +37,12 @@ fn readHashes() !*[25][Hash.digest_length]u8 {
 }
 
 pub fn main() !void {
-    const template = try std.fs.cwd().readFileAlloc(gpa.allocator(), "template/template.zig", max_size);
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const dir = std.Io.Dir.cwd();
+
+    const template = try dir.readFileAlloc(io, "template/template.zig", gpa, max_size);
 
     const hashes: *[25][Hash.digest_length]u8 = readHashes() catch |err| switch (err) {
         error.FileNotFound => blk: {
@@ -61,49 +68,36 @@ pub fn main() !void {
         const filename = try std.fmt.allocPrint(gpa.allocator(), "src/day{d:0>2}.zig", .{day});
         defer gpa.allocator().free(filename);
 
-        var new_file = false;
-        const file = std.fs.cwd().openFile(filename, .{ .mode = .read_write }) catch |err| switch (err) {
-            error.FileNotFound => blk: {
-                new_file = true;
-                break :blk try std.fs.cwd().createFile(filename, .{});
+        const old_contents: ?[]u8 = dir.readFileAlloc(io, filename, gpa, max_size) catch |err| switch (err) {
+            error.FileNotFound => null,
+            error.StreamTooLong => {
+                std.debug.print("Skipping modified day {s}\n", .{filename});
+                skipped_any = true;
+                continue;
             },
             else => |e| return e,
         };
-        defer file.close();
+        defer if (old_contents) |contents| gpa.free(contents);
 
-        var regenerate = false;
-        if (!new_file) {
-            const contents = file.readToEndAlloc(gpa.allocator(), max_size) catch |err| switch (err) {
-                error.FileTooBig => {
-                    std.debug.print("Skipping modified day {s}\n", .{filename});
-                    skipped_any = true;
-                    continue;
-                },
-                else => |e| return e,
-            };
-            defer gpa.allocator().free(contents);
-
+        const new_file = old_contents == null;
+        var regenerate = new_file;
+        if (old_contents) |contents| {
             var hash: [Hash.digest_length]u8 = undefined;
             Hash.hash(contents, &hash, .{});
-
             regenerate = std.mem.eql(u8, &hash, &hashes[day - 1]);
-        } else {
-            regenerate = true;
         }
 
         if (regenerate) {
-            if (!new_file) {
-                try file.seekTo(0);
-                try file.setEndPos(0);
-            }
-
             const text = try instantiateTemplate(template, day);
             defer gpa.allocator().free(text);
 
             Hash.hash(text, &hashes[day - 1], .{});
             updated_hashes = true;
 
-            try file.writeAll(text);
+            const file = try dir.createFile(io, filename, .{});
+            defer file.close(io);
+            try file.writeStreamingAll(io, text);
+
             if (new_file) {
                 std.debug.print("Creating new file {s} from template.\n", .{filename});
             } else {
@@ -116,7 +110,7 @@ pub fn main() !void {
     }
 
     if (updated_hashes) {
-        try std.fs.cwd().writeFile(.{
+        try dir.writeFile(.{
             .sub_path = hashes_file,
             .data = std.mem.asBytes(hashes),
         });

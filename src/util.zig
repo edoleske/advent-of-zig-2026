@@ -6,7 +6,7 @@ const StrMap = std.StringHashMap;
 const BitSet = std.DynamicBitSet;
 const Str = []const u8;
 
-var gpa_impl = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa_impl = std.heap.SafeAllocator(.{}){};
 pub const gpa = gpa_impl.allocator();
 
 // Add utility functions here
