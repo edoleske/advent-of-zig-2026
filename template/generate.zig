@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const max_size = 100_000_000;
-var gpa_impl = std.heap.SafeAllocator(.{}){};
+var gpa_impl: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 const gpa = gpa_impl.allocator();
 
 const Hash = std.crypto.hash.Md5;
@@ -14,12 +14,12 @@ fn instantiateTemplate(template: []const u8, day: u32) ![]const u8 {
     try list.ensureTotalCapacity(gpa, template.len + 100);
     var rest: []const u8 = template;
     while (std.mem.indexOfScalar(u8, rest, '$')) |index| {
-        try list.appendSlice(rest[0..index]);
+        try list.appendSlice(gpa, rest[0..index]);
         var buf: [2]u8 = undefined;
         try list.appendSlice(gpa, try std.fmt.bufPrint(&buf, "{d:0>2}", .{day}));
         rest = rest[index + 1 ..];
     }
-    try list.appendSlice(rest);
+    try list.appendSlice(gpa, rest);
     return list.toOwnedSlice(gpa);
 }
 
@@ -42,12 +42,12 @@ pub fn main() !void {
     const io = threaded.io();
     const dir = std.Io.Dir.cwd();
 
-    const template = try dir.readFileAlloc(io, "template/template.zig", gpa, max_size);
+    const template = try dir.readFileAlloc(io, "template/template.zig", gpa, .limited(max_size));
 
-    const hashes: *[25][Hash.digest_length]u8 = readHashes() catch |err| switch (err) {
+    const hashes: *[25][Hash.digest_length]u8 = readHashes(dir, io) catch |err| switch (err) {
         error.FileNotFound => blk: {
             std.debug.print("{s} doesn't exist, will assume all files have been modified.\nDelete src/dayXX.zig and rerun `zig build generate` to regenerate it.\n", .{hashes_file});
-            const mem = try gpa.allocator().create([25][Hash.digest_length]u8);
+            const mem = try gpa.create([25][Hash.digest_length]u8);
             @memset(std.mem.sliceAsBytes(mem), 0);
             break :blk mem;
         },
@@ -65,10 +65,10 @@ pub fn main() !void {
     var updated_hashes = false;
     var day: u32 = 1;
     while (day <= 25) : (day += 1) {
-        const filename = try std.fmt.allocPrint(gpa.allocator(), "src/day{d:0>2}.zig", .{day});
-        defer gpa.allocator().free(filename);
+        const filename = try std.fmt.allocPrint(gpa, "src/day{d:0>2}.zig", .{day});
+        defer gpa.free(filename);
 
-        const old_contents: ?[]u8 = dir.readFileAlloc(io, filename, gpa, max_size) catch |err| switch (err) {
+        const old_contents: ?[]u8 = dir.readFileAlloc(io, filename, gpa, .limited(max_size)) catch |err| switch (err) {
             error.FileNotFound => null,
             error.StreamTooLong => {
                 std.debug.print("Skipping modified day {s}\n", .{filename});
@@ -89,7 +89,7 @@ pub fn main() !void {
 
         if (regenerate) {
             const text = try instantiateTemplate(template, day);
-            defer gpa.allocator().free(text);
+            defer gpa.free(text);
 
             Hash.hash(text, &hashes[day - 1], .{});
             updated_hashes = true;
@@ -110,7 +110,7 @@ pub fn main() !void {
     }
 
     if (updated_hashes) {
-        try dir.writeFile(.{
+        try dir.writeFile(io, .{
             .sub_path = hashes_file,
             .data = std.mem.asBytes(hashes),
         });

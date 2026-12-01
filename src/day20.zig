@@ -10,8 +10,14 @@ const gpa = util.gpa;
 
 const data = @embedFile("data/day20.txt");
 
-pub fn main() !void {
-    
+pub fn main(ctx: std.process.Init) !void {
+    const io = ctx.io;
+    const start = std.Io.Clock.now(.awake, io);
+
+    // Solution here...
+
+    const end = std.Io.Clock.now(.awake, io);
+    print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
 }
 
 // Useful stdlib functions

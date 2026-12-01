@@ -63,7 +63,10 @@ fn part2(map: *std.StringArrayHashMapUnmanaged(u32)) !u32 {
     return result;
 }
 
-pub fn main() !void {
+pub fn main(ctx: std.process.Init) !void {
+    const io = ctx.io;
+    const start = std.Io.Clock.now(.awake, io);
+
     var map = try parseMap(data);
     defer map.deinit(gpa);
 
@@ -72,6 +75,9 @@ pub fn main() !void {
 
     const leastCommon = try part2(&map);
     print("Part 2: {}\n", .{leastCommon});
+
+    const end = std.Io.Clock.now(.awake, io);
+    print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
 }
 
 test "part1" {
