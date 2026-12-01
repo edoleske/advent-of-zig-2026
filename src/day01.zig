@@ -11,35 +11,83 @@ const util = @import("util.zig");
 const gpa = util.gpa;
 
 const data = @embedFile("data/day01.txt");
+const testData = @embedFile("data/day01.test.txt");
 
-const Day01Error = error{ MissingFirstToken, MissingSecondToken };
+const ValueSortContext = struct {
+    values: []u32,
+    descending: bool = false,
 
-fn shared() !u32 {
-    var result: u32 = 0;
+    pub fn lessThan(ctx: @This(), a_index: usize, b_index: usize) bool {
+        return if (ctx.descending) ctx.values[a_index] > ctx.values[b_index] else ctx.values[a_index] < ctx.values[b_index];
+    }
+};
 
-    var lines = std.mem.tokenizeAny(u8, data, "\r\n");
+fn parseMap(input: []const u8) !std.StringArrayHashMapUnmanaged(u32) {
+    var map: std.StringArrayHashMapUnmanaged(u32) = .empty;
+    errdefer map.deinit(gpa);
+
+    var lines = std.mem.tokenizeAny(u8, input, "\r\n");
     while (lines.next()) |line| {
-        var it = std.mem.tokenizeAny(u8, line, " \t");
-        const first = it.next() orelse return Day01Error.MissingFirstToken;
-        const second = it.next() orelse return Day01Error.MissingSecondToken;
-
-        const left = try std.fmt.parseInt(i32, first, 10);
-        const right = try std.fmt.parseInt(i32, second, 10);
-
-        result += @abs(left - right);
+        const entry = try map.getOrPut(gpa, line);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = 1;
+        } else {
+            entry.value_ptr.* += 1;
+        }
     }
 
+    return map;
+}
+
+fn part1(map: *std.StringArrayHashMapUnmanaged(u32)) !u32 {
+    map.sort(ValueSortContext{ .values = map.values(), .descending = true });
+
+    var it = map.iterator();
+    var result: u32 = 1;
+    for (0..3) |_| {
+        const entry = it.next() orelse unreachable;
+        result *= try parseInt(u32, entry.key_ptr.*, 10);
+    }
+    return result;
+}
+
+fn part2(map: *std.StringArrayHashMapUnmanaged(u32)) !u32 {
+    map.sort(ValueSortContext{ .values = map.values(), .descending = false });
+
+    var it = map.iterator();
+    var result: u32 = 1;
+    for (0..3) |_| {
+        const entry = it.next() orelse unreachable;
+        result *= try parseInt(u32, entry.key_ptr.*, 10);
+    }
     return result;
 }
 
 pub fn main() !void {
-    const result = try shared();
-    std.debug.print("Part 1: {}\n", .{result});
+    var map = try parseMap(data);
+    defer map.deinit(gpa);
+
+    const mostCommon = try part1(&map);
+    print("Part 1: {}\n", .{mostCommon});
+
+    const leastCommon = try part2(&map);
+    print("Part 2: {}\n", .{leastCommon});
 }
 
-test "proof-of-concept" {
-    const result = try shared();
-    try expect(result == 13);
+test "part1" {
+    var map = try parseMap(testData);
+    defer map.deinit(gpa);
+
+    const result = try part1(&map);
+    try expect(result == 186276);
+}
+
+test "part2" {
+    var map = try parseMap(testData);
+    defer map.deinit(gpa);
+
+    const result = try part2(&map);
+    try expect(result == 193050);
 }
 
 // Useful stdlib functions
