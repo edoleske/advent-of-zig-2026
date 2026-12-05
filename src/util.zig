@@ -10,6 +10,45 @@ var gpa_impl: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 pub const gpa = gpa_impl.allocator();
 
 // Add utility functions here
+pub const IndexPermutationsWithRepeat = struct {
+    indices: []usize,
+    n: usize,
+    first: bool = true,
+    done: bool = false,
+
+    pub fn init(n: usize, k: usize) !IndexPermutationsWithRepeat {
+        const indices = try gpa.alloc(usize, k);
+        @memset(indices, 0);
+
+        return .{ .indices = indices, .n = n, .done = (n == 0 and k > 0) };
+    }
+
+    pub fn deinit(self: *IndexPermutationsWithRepeat) void {
+        gpa.free(self.indices);
+    }
+
+    pub fn next(self: *IndexPermutationsWithRepeat) ?[]const usize {
+        if (self.done) return null;
+
+        if (self.first) {
+            self.first = false;
+            return self.indices;
+        }
+
+        var i = self.indices.len;
+        while (i > 0) {
+            i -= 1;
+            self.indices[i] += 1;
+            if (self.indices[i] < self.n) {
+                return self.indices;
+            }
+            self.indices[i] = 0;
+        }
+
+        self.done = true;
+        return null;
+    }
+};
 
 // Useful stdlib functions
 const tokenizeAny = std.mem.tokenizeAny;

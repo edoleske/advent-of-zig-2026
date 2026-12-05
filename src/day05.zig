@@ -9,15 +9,140 @@ const util = @import("util.zig");
 const gpa = util.gpa;
 
 const data = @embedFile("data/day05.txt");
+const testData = "[9] [*9] [/2] [1->9] [oct] [bksp]";
+
+fn parseButtonList(str: []const u8) !std.ArrayList([]const u8) {
+    var list: std.ArrayList([]const u8) = .empty;
+    errdefer list.deinit(gpa);
+
+    var it = tokenizeSca(u8, str, ' ');
+    while (it.next()) |token| {
+        try list.append(gpa, token);
+    }
+
+    return list;
+}
+
+fn applyButton(time: i32, button: []const u8) !i32 {
+    if (std.mem.eql(u8, button, "[bksp]")) {
+        return if (time > 10) @divTrunc(time, 10) else 0;
+    }
+    if (std.mem.eql(u8, button, "[oct]")) {
+        var dec: i32 = time;
+        var octal: i32 = 0;
+        var place: i32 = 1;
+
+        while (dec > 0) {
+            const rem = @rem(dec, 8);
+            octal += rem * place;
+            dec = @divTrunc(dec, 8);
+            place *= 10;
+        }
+
+        return octal;
+    }
+    if (std.mem.findScalar(u8, button, '*')) |pos| {
+        const scale = try parseInt(i32, button[pos + 1 .. button.len - 1], 10);
+        return time * scale;
+    }
+    if (std.mem.findScalar(u8, button, '/')) |pos| {
+        const scale = try parseInt(i32, button[pos + 1 .. button.len - 1], 10);
+        return @divTrunc(time, scale);
+    }
+    if (std.mem.findScalar(u8, button, '-')) |pos| {
+        const a = button[pos - 1 .. pos];
+        const b = button[pos + 2 .. pos + 3];
+
+        const timeStr = try std.fmt.allocPrint(gpa, "{d}", .{time});
+        defer gpa.free(timeStr);
+
+        for (timeStr) |*c| {
+            if (c.* == a[0]) {
+                c.* = b[0];
+            }
+        }
+
+        return try parseInt(i32, timeStr, 10);
+    }
+
+    const append = button[1] - '0';
+    if (append > 9) unreachable;
+    return time * 10 + append;
+}
 
 pub fn main(ctx: std.process.Init) !void {
     const io = ctx.io;
     const start = std.Io.Clock.now(.awake, io);
 
-    // Solution here...
+    var list = try parseButtonList(data);
+    defer list.deinit(gpa);
+
+    var seen: std.AutoHashMapUnmanaged(i32, void) = .empty;
+    defer seen.deinit(gpa);
+
+    var it = try util.IndexPermutationsWithRepeat.init(list.items.len, 3);
+    while (it.next()) |perm| {
+        var time: i32 = 0;
+        for (perm) |button| {
+            const next = try applyButton(time, list.items[button]);
+            time = if (next < 9999) next else time;
+        }
+        try seen.put(gpa, time, {});
+    }
+
+    var result: i32 = 0;
+    var keys = seen.keyIterator();
+    while (keys.next()) |time| {
+        result += time.*;
+    }
+    print("Part 1: {}\n", .{result});
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
+}
+
+test "applyButton" {
+    var time: i32 = 0;
+    time = try applyButton(time, "[9]");
+    time = try applyButton(time, "[*9]");
+    time = try applyButton(time, "[oct]");
+    assert(time == 121);
+
+    time = 0;
+    time = try applyButton(time, "[9]");
+    time = try applyButton(time, "[*9]");
+    time = try applyButton(time, "[1->9]");
+    assert(time == 89);
+    time = try applyButton(time, "[bksp]");
+    assert(time == 8);
+    time = try applyButton(time, "[/2]");
+    assert(time == 4);
+}
+
+test "part1" {
+    var list = try parseButtonList(testData);
+    defer list.deinit(gpa);
+
+    var seen: std.AutoHashMapUnmanaged(i32, void) = .empty;
+    defer seen.deinit(gpa);
+
+    var it = try util.IndexPermutationsWithRepeat.init(list.items.len, 3);
+    while (it.next()) |perm| {
+        var time: i32 = 0;
+        for (perm) |button| {
+            const next = try applyButton(time, list.items[button]);
+            time = if (next < 9999) next else time;
+        }
+        try seen.put(gpa, time, {});
+    }
+
+    var result: i32 = 0;
+    var keys = seen.keyIterator();
+    while (keys.next()) |time| {
+        result += time.*;
+    }
+
+    print("Test 1: {}\n", .{result});
 }
 
 // Useful stdlib functions
