@@ -27,6 +27,18 @@ const Graph = struct {
         self.data.deinit(gpa);
     }
 
+    pub fn clone(self: *const Graph) !Graph {
+        var cloned = try self.data.clone(gpa);
+        errdefer cloned.deinit(gpa);
+
+        var it = cloned.iterator();
+        while (it.next()) |entry| {
+            entry.value_ptr.* = try entry.value_ptr.clone(gpa);
+        }
+
+        return .{ .data = cloned };
+    }
+
     pub fn addEdge(self: *Graph, a: i32, b: i32) !void {
         if (!self.data.contains(a)) {
             try self.data.put(gpa, a, .empty);
@@ -77,6 +89,90 @@ const Graph = struct {
             print("\n", .{});
         }
         print("\n", .{});
+    }
+
+    pub fn buildGrid(self: *const Graph) ![40][40]i32 {
+        var arr: [40][40]i32 = @splat(@splat(0));
+
+        var firstCorner: i32 = 0;
+        var it = self.data.iterator();
+        while (it.next()) |e| {
+            if (e.value_ptr.*.count() == 2) {
+                firstCorner = e.key_ptr.*;
+                break;
+            }
+        }
+
+        var seen: std.AutoHashMapUnmanaged(i32, void) = .empty;
+        defer seen.deinit(gpa);
+        try seen.put(gpa, firstCorner, {});
+        arr[0][0] = firstCorner;
+
+        var tmpIt = self.data.get(firstCorner).?.keyIterator();
+        var node = tmpIt.next().?.*;
+
+        for (1..40) |i| {
+            try seen.put(gpa, node, {});
+            arr[0][i] = node;
+
+            tmpIt = self.data.get(node).?.keyIterator();
+            while (tmpIt.next()) |neighbor| {
+                if (!seen.contains(neighbor.*) and self.edgeCount(neighbor.*) < 4) {
+                    node = neighbor.*;
+                }
+            }
+        }
+
+        for (1..40) |i| {
+            try seen.put(gpa, node, {});
+            arr[i][39] = node;
+
+            tmpIt = self.data.get(node).?.keyIterator();
+            while (tmpIt.next()) |neighbor| {
+                if (!seen.contains(neighbor.*) and self.edgeCount(neighbor.*) < 4) {
+                    node = neighbor.*;
+                }
+            }
+        }
+
+        for (1..40) |i| {
+            try seen.put(gpa, node, {});
+            arr[39][39 - i] = node;
+
+            tmpIt = self.data.get(node).?.keyIterator();
+            while (tmpIt.next()) |neighbor| {
+                if (!seen.contains(neighbor.*) and self.edgeCount(neighbor.*) < 4) {
+                    node = neighbor.*;
+                }
+            }
+        }
+
+        for (1..39) |i| {
+            try seen.put(gpa, node, {});
+            arr[39 - i][0] = node;
+
+            tmpIt = self.data.get(node).?.keyIterator();
+            while (tmpIt.next()) |neighbor| {
+                if (!seen.contains(neighbor.*) and self.edgeCount(neighbor.*) < 4) {
+                    node = neighbor.*;
+                }
+            }
+        }
+
+        for (0..39) |j| {
+            for (1..39) |i| {
+                var neighbors = self.data.get(arr[j][i]).?.keyIterator();
+                while (neighbors.next()) |neighbor| {
+                    const above = if (j == 0) true else neighbor.* != arr[j - 1][i];
+                    if (neighbor.* != arr[j][i - 1] and neighbor.* != arr[j][i + 1] and above) {
+                        arr[j + 1][i] = neighbor.*;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return arr;
     }
 };
 
@@ -147,12 +243,43 @@ pub fn main(ctx: std.process.Init) !void {
     var graph = try parseGraph(data);
     defer graph.deinit();
 
+    var g1 = try graph.clone();
+    defer g1.deinit();
+
     while (graph.data.count() > 1) {
         try removeOuterRing(&graph);
     }
 
     const remaining = graph.getFirstKey();
     print("Part 1: {}\n", .{remaining});
+
+    // Printing this array was what allowed me to actually solve this
+    // TODO: Make this work more generally, the arithmetic is a hack that only works in this case
+    const arr = try g1.buildGrid();
+
+    var dx: i32 = 0;
+    var dy: i32 = 0;
+
+    o1: for (0..40) |j| {
+        for (0..40) |i| {
+            if (arr[j][i] == 1) {
+                dx = @intCast(j);
+                dy = @intCast(i);
+                break :o1;
+            }
+        }
+    }
+
+    o2: for (0..40) |j| {
+        for (0..40) |i| {
+            if (arr[j][i] == 2026) {
+                const ii: i32 = @intCast(i);
+                const ij: i32 = @intCast(j);
+                print("Part 2: {},{}\n", .{ 47 - (ij - dx), 30 + (ii - dy) });
+                break :o2;
+            }
+        }
+    }
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
