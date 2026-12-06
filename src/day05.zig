@@ -70,6 +70,21 @@ fn applyButton(time: i32, button: []const u8) !i32 {
     return time * 10 + append;
 }
 
+fn addUntilStop(seen: *std.AutoHashMapUnmanaged(i32, bool), n: i32, button: []const u8) !void {
+    var time: i32 = n;
+
+    while (time < 10000) {
+        const next = try applyButton(time, button);
+
+        if (next > 9999 or next == time or seen.contains(next)) {
+            break;
+        }
+
+        try seen.put(gpa, next, false);
+        time = next;
+    }
+}
+
 pub fn main(ctx: std.process.Init) !void {
     const io = ctx.io;
     const start = std.Io.Clock.now(.awake, io);
@@ -90,12 +105,48 @@ pub fn main(ctx: std.process.Init) !void {
         try seen.put(gpa, time, {});
     }
 
-    var result: i32 = 0;
+    var r1: i32 = 0;
     var keys = seen.keyIterator();
     while (keys.next()) |time| {
-        result += time.*;
+        r1 += time.*;
     }
-    print("Part 1: {}\n", .{result});
+    print("Part 1: {}\n", .{r1});
+
+    var memo: std.AutoHashMapUnmanaged(i32, bool) = .empty;
+    defer memo.deinit(gpa);
+    try memo.put(gpa, 0, false);
+
+    var tmp: std.ArrayList(i32) = .empty;
+    defer tmp.deinit(gpa);
+
+    var i: i32 = 1;
+    while (i > 0) {
+        i = 0;
+
+        var memoKeys = memo.keyIterator();
+        while (memoKeys.next()) |n| {
+            if (memo.get(n.*) orelse false) continue;
+
+            try tmp.append(gpa, n.*);
+
+            try memo.put(gpa, n.*, true);
+            i += 1;
+        }
+
+        for (tmp.items) |n| {
+            for (list.items) |button| {
+                try addUntilStop(&memo, n, button);
+            }
+        }
+        tmp.clearRetainingCapacity();
+    }
+
+    var r2: i32 = 0;
+    var keyIt = memo.keyIterator();
+    while (keyIt.next()) |time| {
+        r2 += time.*;
+    }
+    print("Part 2: {}\n", .{r2});
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
@@ -143,6 +194,50 @@ test "part1" {
     }
 
     print("Test 1: {}\n", .{result});
+    assert(result == 4268);
+}
+
+test "part2" {
+    var list = try parseButtonList(testData);
+    defer list.deinit(gpa);
+
+    var seen: std.AutoHashMapUnmanaged(i32, bool) = .empty;
+    defer seen.deinit(gpa);
+    try seen.put(gpa, 0, false);
+
+    var tmp: std.ArrayList(i32) = .empty;
+    defer tmp.deinit(gpa);
+
+    var i: i32 = 1;
+    while (i > 0) {
+        i = 0;
+
+        var it = seen.keyIterator();
+        while (it.next()) |n| {
+            if (seen.get(n.*) orelse false) continue;
+
+            try tmp.append(gpa, n.*);
+
+            try seen.put(gpa, n.*, true);
+            i += 1;
+        }
+
+        for (tmp.items) |n| {
+            for (list.items) |button| {
+                try addUntilStop(&seen, n, button);
+            }
+        }
+        tmp.clearRetainingCapacity();
+    }
+
+    var result: i32 = 0;
+    var keys = seen.keyIterator();
+    while (keys.next()) |time| {
+        result += time.*;
+    }
+
+    print("Test 2: {}\n", .{result});
+    assert(result == 35332647);
 }
 
 // Useful stdlib functions
