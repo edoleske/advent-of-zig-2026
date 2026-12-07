@@ -11,6 +11,8 @@ const gpa = util.gpa;
 const data = @embedFile("data/day07.txt");
 const testData = @embedFile("data/day07.test.txt");
 
+const Day07Error = error{ NoLabelInstruction, DependsOnMissing };
+
 const Coord = struct {
     x: i32,
     y: i32,
@@ -47,33 +49,70 @@ const Coord = struct {
 
 const Location = struct {
     label: []const u8,
-    instruction: []const u8,
+    instructions: std.ArrayListUnmanaged([]const u8) = .empty,
     coord: ?Coord = null,
 
-    pub fn init(line: []const u8) Location {
-        const i = indexOf(u8, line, ' ').?;
+    pub fn init(label: []const u8) Location {
+        return .{ .label = label };
+    }
 
-        return .{ .label = line[0..i], .instruction = line };
+    pub fn deinit(self: *Location) void {
+        self.instructions.deinit(gpa);
+    }
+
+    pub fn appendInstruction(self: *Location, line: []const u8) !void {
+        try self.instructions.append(gpa, line);
     }
 };
 
 fn createLocationMap(s: []const u8) !std.StringHashMap(Location) {
     var map = std.StringHashMap(Location).init(gpa);
-    errdefer map.deinit();
+    errdefer {
+        var it = map.valueIterator();
+        while (it.next()) |loc| {
+            loc.deinit();
+        }
+        map.deinit();
+    }
 
     var lines = tokenizeAny(u8, s, "\r\n");
     while (lines.next()) |line| {
-        const loc = Location.init(line);
-        try map.put(loc.label, loc);
+        const i = indexOf(u8, line, ' ').?;
+        const label = line[0..i];
+
+        if (map.getPtr(label)) |loc| {
+            try loc.appendInstruction(line);
+        } else {
+            var loc = Location.init(label);
+            try loc.appendInstruction(line);
+            try map.put(label, loc);
+        }
     }
 
     return map;
 }
 
-fn parseInstruction(map: *std.StringHashMap(Location), l: []const u8) Coord {
-    if (!map.contains(l)) print("Not found label: {s}\n", .{l});
-    const instruction = map.get(l).?.instruction;
+fn recurseLabel(map: *std.StringHashMap(Location), l: []const u8) Day07Error!Coord {
+    if (!map.contains(l)) {
+        return Day07Error.NoLabelInstruction;
+    }
 
+    const loc = map.get(l).?;
+    if (loc.coord) |coord| return coord;
+
+    const instructions = map.get(l).?.instructions;
+
+    for (instructions.items) |instruction| {
+        const c = parseInstruction(map, instruction) catch {
+            continue;
+        };
+        return c;
+    }
+
+    return Day07Error.DependsOnMissing;
+}
+
+fn parseInstruction(map: *std.StringHashMap(Location), instruction: []const u8) Day07Error!Coord {
     var it = tokenizeSca(u8, instruction, ' ');
     const label = it.next().?;
 
@@ -93,14 +132,14 @@ fn parseInstruction(map: *std.StringHashMap(Location), l: []const u8) Coord {
         _ = it.next();
         const sb = it.next().?;
 
-        const a = parseInstruction(map, sa);
-        const b = parseInstruction(map, sb);
+        const a = try recurseLabel(map, sa);
+        const b = try recurseLabel(map, sb);
         c = Coord.midpoint(&a, &b);
     } else {
         _ = it.next();
         const from = it.next().?;
         const delta = Coord.fromString(op);
-        c = parseInstruction(map, from);
+        c = try recurseLabel(map, from);
         c.add(&delta);
     }
 
@@ -108,15 +147,81 @@ fn parseInstruction(map: *std.StringHashMap(Location), l: []const u8) Coord {
     return c;
 }
 
+// TODO: Remove this after testing
+fn printMap(map: *std.StringHashMap(Location), io: std.Io) !void {
+    var file = try std.Io.Dir.cwd().createFile(io, "test.txt", .{});
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var fileWriter = file.writerStreaming(io, &buf);
+    const writer = &fileWriter.interface;
+
+    var locations = map.valueIterator();
+    while (locations.next()) |location| {
+        const l = location.*;
+
+        for (l.instructions.items) |instruction| {
+            try writer.print("{s}\n", .{instruction});
+        }
+
+        try writer.print("{s} - ", .{l.label});
+        if (l.coord) |c| {
+            try writer.print("{f}\n", .{c});
+        } else {
+            try writer.print("?\n", .{});
+        }
+    }
+
+    try writer.flush();
+}
+
 pub fn main(ctx: std.process.Init) !void {
     const io = ctx.io;
     const start = std.Io.Clock.now(.awake, io);
 
     var map = try createLocationMap(data);
-    defer map.deinit();
+    defer {
+        var it = map.valueIterator();
+        while (it.next()) |loc| {
+            loc.deinit();
+        }
+        map.deinit();
+    }
 
-    const s = parseInstruction(&map, "SHOVEL");
+    const s = try recurseLabel(&map, "SHOVEL");
     print("Part 1: {f}\n", .{s});
+
+    // var it = map.valueIterator();
+    // while (it.next()) |location| {
+    //     const loc = location.*;
+    //     print("{s}: ", .{loc.label});
+
+    //     for (loc.instructions.items) |instruction| {
+    //         const i = indexOf(u8, instruction, ' ').?;
+    //         const match = instruction[i..];
+
+    //         var subit = map.valueIterator();
+    //         while (subit.next()) |sub| {
+    //             if (std.mem.eql(u8, sub.label, loc.label)) continue;
+    //             for (sub.*.instructions.items) |subins| {
+    //                 if (std.mem.endsWith(u8, subins, match)) {
+    //                     print("{s},", .{sub.label});
+    //                     break;
+    //                 }
+    //             }
+    //         }
+    //     }
+
+    //     print("\n", .{});
+    // }
+
+    // var it = map.iterator();
+    // while (it.next()) |e| {
+    //     _ = recurseLabel(&map, e.key_ptr.*) catch {
+    //         continue;
+    //     };
+    // }
+
+    // try printMap(&map, ctx.io);
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
@@ -138,9 +243,15 @@ test "coord" {
 
 test "part1" {
     var map = try createLocationMap(testData);
-    defer map.deinit();
+    defer {
+        var it = map.valueIterator();
+        while (it.next()) |loc| {
+            loc.deinit();
+        }
+        map.deinit();
+    }
 
-    const c = parseInstruction(&map, "SHOVEL");
+    const c = try recurseLabel(&map, "SHOVEL");
     assert(c.x == 10185 and c.y == 13797);
 }
 
