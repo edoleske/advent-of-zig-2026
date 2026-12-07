@@ -48,12 +48,12 @@ const Coord = struct {
 };
 
 const Location = struct {
-    label: []const u8,
+    id: usize,
     instructions: std.ArrayListUnmanaged([]const u8) = .empty,
     coord: ?Coord = null,
 
-    pub fn init(label: []const u8) Location {
-        return .{ .label = label };
+    pub fn init(id: usize) Location {
+        return .{ .id = id };
     }
 
     pub fn deinit(self: *Location) void {
@@ -65,35 +65,120 @@ const Location = struct {
     }
 };
 
-fn createLocationMap(s: []const u8) !std.StringHashMap(Location) {
-    var map = std.StringHashMap(Location).init(gpa);
-    errdefer {
-        var it = map.valueIterator();
+const LocMap = struct {
+    map: std.AutoHashMapUnmanaged(usize, Location) = .empty,
+    ids: std.StringHashMap(usize) = std.StringHashMap(usize).init(gpa),
+
+    pub fn deinit(self: *LocMap) void {
+        var it = self.map.valueIterator();
         while (it.next()) |loc| {
             loc.deinit();
         }
-        map.deinit();
+        self.map.deinit(gpa);
+        self.ids.deinit();
     }
 
-    var lines = tokenizeAny(u8, s, "\r\n");
-    while (lines.next()) |line| {
-        const i = indexOf(u8, line, ' ').?;
-        const label = line[0..i];
+    pub fn get(self: *const LocMap, label: []const u8) ?Location {
+        if (self.ids.get(label)) |id| {
+            return self.map.get(id);
+        }
+        return null;
+    }
 
-        if (map.getPtr(label)) |loc| {
-            try loc.appendInstruction(line);
-        } else {
-            var loc = Location.init(label);
-            try loc.appendInstruction(line);
-            try map.put(label, loc);
+    pub fn getPtr(self: *LocMap, label: []const u8) ?*Location {
+        if (self.ids.get(label)) |id| {
+            return self.map.getPtr(id);
+        }
+        return null;
+    }
+
+    pub fn registerId(self: *LocMap, label: []const u8) !usize {
+        if (self.ids.get(label)) |id| return id;
+
+        const newId = self.map.count();
+        try self.ids.put(label, newId);
+        return newId;
+    }
+};
+
+fn extractLabel(line: []const u8) []const u8 {
+    const i = indexOf(u8, line, ' ').?;
+    return line[0..i];
+}
+
+fn stringLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return std.mem.order(u8, lhs, rhs) == .lt;
+}
+
+fn createLocationMap(s: []const u8) !LocMap {
+    var locmap: LocMap = .{};
+    errdefer locmap.deinit();
+
+    var instructions: std.ArrayList([]const u8) = .empty;
+    defer instructions.deinit(gpa);
+
+    var lineIt = tokenizeAny(u8, s, "\r\n");
+    while (lineIt.next()) |line| {
+        try instructions.append(gpa, line);
+    }
+    std.mem.sort([]const u8, instructions.items, {}, stringLessThan);
+
+    // Collect labels with matching instructions into the same IDs
+    var aliasBuffer: std.ArrayList([]const u8) = .empty;
+    defer aliasBuffer.deinit(gpa);
+
+    var i: usize = 0;
+    while (i < instructions.items.len) : (i += 1) {
+        const label = extractLabel(instructions.items[i]);
+
+        var subi = i;
+        while (subi < instructions.items.len and std.mem.eql(u8, label, extractLabel(instructions.items[subi]))) : (subi += 1) {
+            const match = instructions.items[subi][label.len..];
+            for (subi + 1..instructions.items.len) |j| {
+                if (std.mem.eql(u8, label, extractLabel(instructions.items[j]))) continue;
+
+                if (std.mem.endsWith(u8, instructions.items[j], match)) {
+                    const alias = instructions.items[j][0..indexOf(u8, instructions.items[j], ' ').?];
+                    try aliasBuffer.append(gpa, alias);
+                }
+            }
+        }
+        if (subi - i > 1) i += (subi - i - 1);
+
+        var id: ?usize = locmap.ids.get(label);
+        if (id == null) {
+            for (aliasBuffer.items) |alias| {
+                if (locmap.ids.get(alias)) |n| {
+                    id = n;
+                    break;
+                }
+            }
+            if (id == null) {
+                id = try locmap.registerId(label);
+            }
+        }
+
+        for (aliasBuffer.items) |alias| {
+            try locmap.ids.put(alias, id.?);
+        }
+        aliasBuffer.clearRetainingCapacity();
+
+        try locmap.map.put(gpa, id.?, Location.init(id.?));
+    }
+
+    // Add instructions to locations
+    for (instructions.items) |instruction| {
+        const label = instruction[0..indexOf(u8, instruction, ' ').?];
+        if (locmap.getPtr(label)) |location| {
+            try location.appendInstruction(instruction);
         }
     }
 
-    return map;
+    return locmap;
 }
 
-fn recurseLabel(map: *std.StringHashMap(Location), l: []const u8) Day07Error!Coord {
-    if (!map.contains(l)) {
+fn recurseLabel(map: *LocMap, l: []const u8) Day07Error!Coord {
+    if (map.get(l) == null) {
         return Day07Error.NoLabelInstruction;
     }
 
@@ -112,7 +197,7 @@ fn recurseLabel(map: *std.StringHashMap(Location), l: []const u8) Day07Error!Coo
     return Day07Error.DependsOnMissing;
 }
 
-fn parseInstruction(map: *std.StringHashMap(Location), instruction: []const u8) Day07Error!Coord {
+fn parseInstruction(map: *LocMap, instruction: []const u8) Day07Error!Coord {
     var it = tokenizeSca(u8, instruction, ' ');
     const label = it.next().?;
 
@@ -148,14 +233,14 @@ fn parseInstruction(map: *std.StringHashMap(Location), instruction: []const u8) 
 }
 
 // TODO: Remove this after testing
-fn printMap(map: *std.StringHashMap(Location), io: std.Io) !void {
+fn printMap(map: *LocMap, io: std.Io) !void {
     var file = try std.Io.Dir.cwd().createFile(io, "test.txt", .{});
     defer file.close(io);
     var buf: [4096]u8 = undefined;
     var fileWriter = file.writerStreaming(io, &buf);
     const writer = &fileWriter.interface;
 
-    var locations = map.valueIterator();
+    var locations = map.map.valueIterator();
     while (locations.next()) |location| {
         const l = location.*;
 
@@ -163,7 +248,7 @@ fn printMap(map: *std.StringHashMap(Location), io: std.Io) !void {
             try writer.print("{s}\n", .{instruction});
         }
 
-        try writer.print("{s} - ", .{l.label});
+        try writer.print("{d} - ", .{l.id});
         if (l.coord) |c| {
             try writer.print("{f}\n", .{c});
         } else {
@@ -179,13 +264,7 @@ pub fn main(ctx: std.process.Init) !void {
     const start = std.Io.Clock.now(.awake, io);
 
     var map = try createLocationMap(data);
-    defer {
-        var it = map.valueIterator();
-        while (it.next()) |loc| {
-            loc.deinit();
-        }
-        map.deinit();
-    }
+    defer map.deinit();
 
     const s = try recurseLabel(&map, "SHOVEL");
     print("Part 1: {f}\n", .{s});
@@ -214,14 +293,14 @@ pub fn main(ctx: std.process.Init) !void {
     //     print("\n", .{});
     // }
 
-    // var it = map.iterator();
-    // while (it.next()) |e| {
-    //     _ = recurseLabel(&map, e.key_ptr.*) catch {
-    //         continue;
-    //     };
-    // }
+    var it = map.ids.keyIterator();
+    while (it.next()) |l| {
+        _ = recurseLabel(&map, l.*) catch {
+            continue;
+        };
+    }
 
-    // try printMap(&map, ctx.io);
+    try printMap(&map, ctx.io);
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
@@ -243,13 +322,7 @@ test "coord" {
 
 test "part1" {
     var map = try createLocationMap(testData);
-    defer {
-        var it = map.valueIterator();
-        while (it.next()) |loc| {
-            loc.deinit();
-        }
-        map.deinit();
-    }
+    defer map.deinit();
 
     const c = try recurseLabel(&map, "SHOVEL");
     assert(c.x == 10185 and c.y == 13797);
