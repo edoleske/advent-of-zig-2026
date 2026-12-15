@@ -11,6 +11,20 @@ const gpa = util.gpa;
 const data = @embedFile("data/day11.txt");
 const testData = @embedFile("data/day11.test.txt");
 
+const Range = struct {
+    min: i64,
+    max: i64,
+
+    pub fn expand(self: *Range, n: i64) void {
+        self.min = @min(self.min, n);
+        self.max = @max(self.max, n);
+    }
+
+    pub fn width(self: *const Range) usize {
+        return @intCast(self.max - self.min);
+    }
+};
+
 const Instruction = struct {
     add: bool,
     operand: i64,
@@ -83,9 +97,42 @@ const Instruction = struct {
 
         if (self.add) {
             return acc + self.operand;
-        } else {
-            return self.operand - acc;
         }
+        return self.operand - acc;
+    }
+
+    fn reverse(self: *const Instruction, target: i64) i64 {
+        if (self.add) {
+            return target - self.operand;
+        }
+        return self.operand - target;
+    }
+
+    pub fn reverseRange(self: *const Instruction, out: Range) Range {
+        const minTarget = self.reverse(out.min);
+        const maxTarget = self.reverse(out.max);
+
+        if (self.condition == null or (self.meetsCondition(out.min) and self.meetsCondition(out.max))) {
+            return .{ .min = @min(minTarget, maxTarget), .max = @max(minTarget, maxTarget) };
+        }
+
+        if (!self.meetsCondition(minTarget) and !self.meetsCondition(maxTarget)) {
+            return out;
+        }
+
+        var in: Range = .{ .min = std.math.maxInt(i64), .max = std.math.minInt(i64) };
+
+        for ([_]i64{ minTarget, maxTarget }) |n| {
+            if (!self.meetsCondition(n)) continue;
+            in.expand(n);
+        }
+
+        for ([_]i64{ out.min, out.max }) |n| {
+            if (self.meetsCondition(n)) continue;
+            in.expand(n);
+        }
+
+        return in;
     }
 
     fn meetsCondition(self: *const Instruction, acc: i64) bool {
@@ -122,6 +169,24 @@ pub fn main(ctx: std.process.Init) !void {
 
     print("Part 1: {}\n", .{location});
 
+    var r: Range = .{ .min = 2026, .max = 2026 };
+
+    for (0..instructions.items.len) |offset| {
+        const index = instructions.items.len - 1 - offset;
+        const instruction = instructions.items[index];
+        r = instruction.reverseRange(r);
+    }
+
+    var total: usize = 0;
+    for (0..r.width() + 1) |i| {
+        var acc = r.min + @as(i64, @intCast(i));
+        for (instructions.items) |instruction| {
+            acc = instruction.apply(acc);
+        }
+        if (acc == 2026) total += 1;
+    }
+    print("Part 2: {}\n", .{total});
+
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
 }
@@ -136,6 +201,62 @@ test "part1" {
     }
 
     assert(location == 3545);
+}
+
+test "part2" {
+    var instructions = try parseInstructions(testData);
+    defer instructions.deinit(gpa);
+
+    var queue: std.Deque(i64) = .empty;
+    defer queue.deinit(gpa);
+    try queue.pushBack(gpa, 2026);
+
+    var r: Range = .{ .min = 2026, .max = 2026 };
+
+    for (0..instructions.items.len) |offset| {
+        const index = instructions.items.len - 1 - offset;
+        const instruction = instructions.items[index];
+
+        var it = queue.iterator();
+        while (it.next()) |n| {
+            print("{} ", .{n});
+        }
+        print("\nMin: {}, Max: {}\n", .{ r.min, r.max });
+
+        instruction.display();
+
+        r = instruction.reverseRange(r);
+
+        const len = queue.len;
+        for (0..len) |_| {
+            const node = queue.popFront().?;
+            const target = instruction.reverse(node);
+
+            if (instruction.condition == null) {
+                try queue.pushBack(gpa, target);
+                continue;
+            }
+
+            if (!instruction.meetsCondition(node)) {
+                try queue.pushBack(gpa, node);
+            }
+
+            if (instruction.meetsCondition(target)) {
+                try queue.pushBack(gpa, target);
+            }
+        }
+    }
+
+    var total: usize = 0;
+    for (0..r.width() + 1) |i| {
+        var acc = r.min + @as(i64, @intCast(i));
+        for (instructions.items) |instruction| {
+            acc = instruction.apply(acc);
+        }
+        if (acc == 2026) total += 1;
+    }
+
+    assert(total == 40);
 }
 
 // Useful stdlib functions
