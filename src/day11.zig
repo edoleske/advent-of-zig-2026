@@ -23,6 +23,64 @@ const Range = struct {
     pub fn width(self: *const Range) usize {
         return @intCast(self.max - self.min);
     }
+
+    pub fn intersect(self: *Range, min: i64, max: i64) void {
+        self.min = @max(self.min, min);
+        self.max = @min(self.max, max);
+    }
+
+    pub fn lessThan(_: void, lhs: Range, rhs: Range) bool {
+        return lhs.min < rhs.min or (lhs.min == rhs.min and lhs.max < rhs.max);
+    }
+};
+
+const RangeList = struct {
+    list: std.ArrayList(Range) = .empty,
+
+    pub fn deinit(self: *RangeList) void {
+        self.list.deinit(gpa);
+    }
+
+    pub fn display(self: *const RangeList) void {
+        for (self.list.items) |r| {
+            print("({}..{}) ", .{ r.min, r.max });
+        }
+        print("\n", .{});
+    }
+
+    pub fn cleanup(self: *RangeList) void {
+        var i: usize = self.list.items.len - 1;
+        while (i > 0) {
+            i -= 1;
+
+            const r = self.list.items[i];
+            if (r.max < r.min) {
+                _ = self.list.orderedRemove(i);
+            }
+        }
+
+        std.mem.sort(Range, self.list.items, {}, Range.lessThan);
+
+        i = self.list.items.len - 1;
+        while (i > 0) {
+            i -= 1;
+            const one = self.list.items[i];
+            const two = self.list.items[i + 1];
+
+            if (one.max >= two.min - 1) {
+                self.list.items[i] = .{ .min = one.min, .max = @max(one.max, two.max) };
+                _ = self.list.orderedRemove(i + 1);
+            }
+        }
+    }
+
+    pub fn combine(self: *const RangeList) i64 {
+        var total: i64 = 0;
+        for (self.list.items) |r| {
+            total += (r.max - r.min) + 1;
+        }
+        return total;
+    }
 };
 
 const Instruction = struct {
@@ -108,31 +166,58 @@ const Instruction = struct {
         return self.operand - target;
     }
 
-    pub fn reverseRange(self: *const Instruction, out: Range) Range {
-        const minTarget = self.reverse(out.min);
-        const maxTarget = self.reverse(out.max);
+    pub fn reverseRange(self: *const Instruction, rl: *RangeList) !void {
+        var i: usize = rl.list.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = &rl.list.items[i];
 
-        if (self.condition == null or (self.meetsCondition(out.min) and self.meetsCondition(out.max))) {
-            return .{ .min = @min(minTarget, maxTarget), .max = @max(minTarget, maxTarget) };
+            const minTarget = self.reverse(r.min);
+            const maxTarget = self.reverse(r.max);
+            var target: Range = .{ .min = @min(minTarget, maxTarget), .max = @max(minTarget, maxTarget) };
+
+            if (self.condition == null) {
+                r.* = target;
+                continue;
+            }
+
+            if (self.gt.?) {
+                target.intersect(self.condition.? + 1, std.math.maxInt(i64));
+                r.max = @min(r.max, self.condition.?);
+            } else {
+                target.intersect(std.math.minInt(i64), self.condition.? - 1);
+                r.min = @max(r.min, self.condition.?);
+            }
+
+            try rl.list.append(gpa, target);
         }
 
-        if (!self.meetsCondition(minTarget) and !self.meetsCondition(maxTarget)) {
-            return out;
-        }
+        rl.cleanup();
 
-        var in: Range = .{ .min = std.math.maxInt(i64), .max = std.math.minInt(i64) };
+        // const minTarget = self.reverse(out.min);
+        // const maxTarget = self.reverse(out.max);
 
-        for ([_]i64{ minTarget, maxTarget }) |n| {
-            if (!self.meetsCondition(n)) continue;
-            in.expand(n);
-        }
+        // if (self.condition == null or (self.meetsCondition(out.min) and self.meetsCondition(out.max))) {
+        //     return .{ .min = @min(minTarget, maxTarget), .max = @max(minTarget, maxTarget) };
+        // }
 
-        for ([_]i64{ out.min, out.max }) |n| {
-            if (self.meetsCondition(n)) continue;
-            in.expand(n);
-        }
+        // if (!self.meetsCondition(minTarget) and !self.meetsCondition(maxTarget)) {
+        //     return out;
+        // }
 
-        return in;
+        // var in: Range = .{ .min = std.math.maxInt(i64), .max = std.math.minInt(i64) };
+
+        // for ([_]i64{ minTarget, maxTarget }) |n| {
+        //     if (!self.meetsCondition(n)) continue;
+        //     in.expand(n);
+        // }
+
+        // for ([_]i64{ out.min, out.max }) |n| {
+        //     if (self.meetsCondition(n)) continue;
+        //     in.expand(n);
+        // }
+
+        // return in;
     }
 
     fn meetsCondition(self: *const Instruction, acc: i64) bool {
@@ -148,7 +233,8 @@ fn parseInstructions(str: []const u8) !std.ArrayList(Instruction) {
 
     var it = tokenizeAny(u8, str, "\r\n");
     while (it.next()) |line| {
-        const instruction = Instruction.fromString(line);
+        var instruction = Instruction.fromString(line);
+        instruction.add = instruction.add;
         try list.append(gpa, instruction);
     }
 
@@ -169,22 +255,17 @@ pub fn main(ctx: std.process.Init) !void {
 
     print("Part 1: {}\n", .{location});
 
-    var r: Range = .{ .min = 2026, .max = 2026 };
+    var rl: RangeList = .{};
+    defer rl.deinit();
+    try rl.list.append(gpa, .{ .min = 2026, .max = 2026 });
 
     for (0..instructions.items.len) |offset| {
         const index = instructions.items.len - 1 - offset;
         const instruction = instructions.items[index];
-        r = instruction.reverseRange(r);
+        try instruction.reverseRange(&rl);
     }
 
-    var total: usize = 0;
-    for (0..r.width() + 1) |i| {
-        var acc = r.min + @as(i64, @intCast(i));
-        for (instructions.items) |instruction| {
-            acc = instruction.apply(acc);
-        }
-        if (acc == 2026) total += 1;
-    }
+    const total = rl.combine();
     print("Part 2: {}\n", .{total});
 
     const end = std.Io.Clock.now(.awake, io);
@@ -211,7 +292,9 @@ test "part2" {
     defer queue.deinit(gpa);
     try queue.pushBack(gpa, 2026);
 
-    var r: Range = .{ .min = 2026, .max = 2026 };
+    var rl: RangeList = .{};
+    defer rl.deinit();
+    try rl.list.append(gpa, .{ .min = 2026, .max = 2026 });
 
     for (0..instructions.items.len) |offset| {
         const index = instructions.items.len - 1 - offset;
@@ -221,11 +304,12 @@ test "part2" {
         while (it.next()) |n| {
             print("{} ", .{n});
         }
-        print("\nMin: {}, Max: {}\n", .{ r.min, r.max });
+        print("\n", .{});
 
+        rl.display();
         instruction.display();
 
-        r = instruction.reverseRange(r);
+        try instruction.reverseRange(&rl);
 
         const len = queue.len;
         for (0..len) |_| {
@@ -247,15 +331,7 @@ test "part2" {
         }
     }
 
-    var total: usize = 0;
-    for (0..r.width() + 1) |i| {
-        var acc = r.min + @as(i64, @intCast(i));
-        for (instructions.items) |instruction| {
-            acc = instruction.apply(acc);
-        }
-        if (acc == 2026) total += 1;
-    }
-
+    const total = rl.combine();
     assert(total == 40);
 }
 
