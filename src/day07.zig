@@ -37,6 +37,11 @@ const Coord = struct {
         self.y += other.y;
     }
 
+    pub fn sub(self: *Coord, other: *const Coord) void {
+        self.x -= other.x;
+        self.y -= other.y;
+    }
+
     pub fn midpoint(a: *const Coord, b: *const Coord) Coord {
         const xMin = @min(a.x, b.x);
         const yMin = @min(a.y, b.y);
@@ -259,6 +264,176 @@ fn printMap(map: *LocMap, io: std.Io) !void {
     try writer.flush();
 }
 
+const Instruction = struct {
+    line: []const u8,
+    label: []const u8,
+    delta: ?Coord,
+    other1: ?[]const u8,
+    other2: ?[]const u8,
+    at: ?Coord,
+
+    pub fn init(line: []const u8) Instruction {
+        var it = tokenizeSca(u8, line, ' ');
+        const label = it.next().?;
+
+        var delta: ?Coord = null;
+        var other1: ?[]const u8 = null;
+        var other2: ?[]const u8 = null;
+        var at: ?Coord = null;
+
+        _ = it.next();
+        const op = it.next().?;
+        if (op[0] == '+' or op[0] == '-') {
+            _ = it.next();
+            other1 = it.next().?;
+            delta = Coord.fromString(op);
+        } else if (std.mem.eql(u8, op, "at")) {
+            const sCoord = it.next().?;
+            at = Coord.fromString(sCoord);
+        } else if (std.mem.eql(u8, op, "between")) {
+            other1 = it.next().?;
+            _ = it.next();
+            other2 = it.next().?;
+        }
+
+        return .{ .line = line, .label = label, .delta = delta, .other1 = other1, .other2 = other2, .at = at };
+    }
+
+    pub fn isValid(self: *const Instruction) bool {
+        return self.at != null or (self.delta != null and self.other1 != null) or (self.other1 != null and self.other2 != null);
+    }
+
+    pub fn ruleEqual(self: *const Instruction, other: *const Instruction) bool {
+        const deltaEqual = (self.delta == null and other.delta == null) or (self.delta != null and other.delta != null and std.meta.eql(self.delta.?, other.delta.?));
+        const other1Equal = (self.other1 == null and other.other1 == null) or (self.other1 != null and other.other1 != null and std.mem.eql(u8, self.other1.?, other.other1.?));
+        const other2Equal = (self.other2 == null and other.other2 == null) or (self.other2 != null and other.other2 != null and std.mem.eql(u8, self.other2.?, other.other2.?));
+        return deltaEqual and other1Equal and other2Equal;
+    }
+};
+
+const LocationMap = struct {
+    instructions: std.ArrayList(Instruction),
+    coordinateMap: std.AutoHashMapUnmanaged(usize, Coord),
+    idMap: std.StringHashMapUnmanaged(usize),
+
+    pub fn init(input: []const u8) !LocationMap {
+        var instructions: std.ArrayList(Instruction) = .empty;
+        errdefer instructions.deinit(gpa);
+
+        var lines = tokenizeAny(u8, input, "\r\n");
+        while (lines.next()) |line| {
+            const instruction = Instruction.init(line);
+            if (!instruction.isValid()) unreachable;
+            try instructions.append(gpa, instruction);
+        }
+
+        var coordinateMap: std.AutoHashMapUnmanaged(usize, Coord) = .empty;
+        errdefer coordinateMap.deinit(gpa);
+
+        var idMap: std.StringHashMapUnmanaged(usize) = .empty;
+        errdefer idMap.deinit(gpa);
+
+        for (0..instructions.items.len) |i| {
+            const instruction = instructions.items[i];
+            if (idMap.contains(instruction.label)) continue;
+
+            try idMap.put(gpa, instruction.label, i);
+            if (instruction.at != null) continue;
+
+            for (i + 1..instructions.items.len) |j| {
+                const sister = instructions.items[j];
+                if (sister.ruleEqual(&instruction)) {
+                    try idMap.put(gpa, sister.label, i);
+                }
+            }
+        }
+
+        return .{ .instructions = instructions, .coordinateMap = coordinateMap, .idMap = idMap };
+    }
+
+    pub fn deinit(self: *LocationMap) void {
+        self.instructions.deinit(gpa);
+        self.coordinateMap.deinit(gpa);
+        self.idMap.deinit(gpa);
+    }
+
+    pub fn get(self: *const LocationMap, label: []const u8) ?Coord {
+        if (self.idMap.get(label)) |id| {
+            return self.coordinateMap.get(id);
+        }
+        return null;
+    }
+
+    pub fn populate(self: *LocationMap) !void {
+        for (self.instructions.items) |instruction| {
+            try self.parsei(instruction);
+        }
+
+        var s: u32 = 0;
+        while (self.coordinateMap.size > s) {
+            s = self.coordinateMap.size;
+
+            for (self.instructions.items) |instruction| {
+                try self.parsei(instruction);
+            }
+        }
+    }
+
+    fn parsei(self: *LocationMap, instruction: Instruction) !void {
+        const labelId = self.idMap.get(instruction.label).?;
+        const labelKnown = self.coordinateMap.contains(labelId);
+
+        if (instruction.delta != null) {
+            var fromId = self.idMap.get(instruction.other1.?);
+            if (labelKnown and (fromId == null or !self.coordinateMap.contains(fromId.?))) {
+                if (fromId == null) {
+                    fromId = self.idMap.size;
+                    try self.idMap.put(gpa, instruction.other1.?, fromId.?);
+                }
+
+                var coord = self.coordinateMap.get(labelId).?;
+                coord.add(&instruction.delta.?);
+                try self.coordinateMap.put(gpa, fromId.?, coord);
+            }
+
+            if (fromId != null and self.coordinateMap.contains(fromId.?) and !labelKnown) {
+                var coord = self.coordinateMap.get(fromId.?).?;
+                coord.add(&instruction.delta.?);
+                try self.coordinateMap.put(gpa, labelId, coord);
+            }
+        } else if (!labelKnown and instruction.at != null) {
+            try self.coordinateMap.put(gpa, labelId, instruction.at.?);
+        } else if (instruction.other2 != null) {
+            var a = self.get(instruction.other1.?);
+            var b = self.get(instruction.other2.?);
+
+            if (!labelKnown and a != null and b != null) {
+                try self.coordinateMap.put(gpa, labelId, Coord.midpoint(&a.?, &b.?));
+            } else if (labelKnown and a != null and b == null) {
+                var bId = self.idMap.get(instruction.other2.?);
+                if (bId == null) {
+                    bId = self.idMap.size;
+                    try self.idMap.put(gpa, instruction.other2.?, bId.?);
+                }
+                var c = self.coordinateMap.get(labelId).?;
+                c.sub(&a.?);
+                c.add(&self.coordinateMap.get(labelId).?);
+                try self.coordinateMap.put(gpa, bId.?, c);
+            } else if (labelKnown and a == null and b != null) {
+                var aId = self.idMap.get(instruction.other1.?);
+                if (aId == null) {
+                    aId = self.idMap.size;
+                    try self.idMap.put(gpa, instruction.other1.?, aId.?);
+                }
+                var c = self.coordinateMap.get(labelId).?;
+                c.sub(&b.?);
+                c.add(&self.coordinateMap.get(labelId).?);
+                try self.coordinateMap.put(gpa, aId.?, c);
+            }
+        }
+    }
+};
+
 pub fn main(ctx: std.process.Init) !void {
     const io = ctx.io;
     const start = std.Io.Clock.now(.awake, io);
@@ -321,11 +496,35 @@ test "coord" {
 }
 
 test "part1" {
-    var map = try createLocationMap(testData);
+    // var map = try createLocationMap(testData);
+    // defer map.deinit();
+
+    // const c = try recurseLabel(&map, "SHOVEL");
+    // assert(c.x == 10185 and c.y == 13797);
+
+    var map = try LocationMap.init(testData);
     defer map.deinit();
 
-    const c = try recurseLabel(&map, "SHOVEL");
-    assert(c.x == 10185 and c.y == 13797);
+    try map.populate();
+
+    const c = map.get("SHOVEL");
+    assert(c != null and c.?.x == 10185 and c.?.y == 13797);
+}
+
+test "part2" {
+    var map = try LocationMap.init(data);
+    defer map.deinit();
+
+    try map.populate();
+
+    for (map.instructions.items) |instruction| {
+        const condition = map.get(instruction.label) != null and (instruction.other1 == null or map.get(instruction.other1.?) != null) and (instruction.other2 == null or map.get(instruction.other2.?) != null);
+        if (condition) {
+            print("*{s}\n", .{instruction.line});
+        } else {
+            print("{s}\n", .{instruction.line});
+        }
+    }
 }
 
 // Useful stdlib functions
