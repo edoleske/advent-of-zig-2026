@@ -5,6 +5,8 @@ const Map = std.AutoHashMap;
 const StrMap = std.StringHashMap;
 const BitSet = std.DynamicBitSet;
 
+const z3 = @import("z");
+
 const util = @import("util.zig");
 const gpa = util.gpa;
 
@@ -438,44 +440,118 @@ pub fn main(ctx: std.process.Init) !void {
     const io = ctx.io;
     const start = std.Io.Clock.now(.awake, io);
 
-    var map = try createLocationMap(data);
+    var map = try LocationMap.init(data);
     defer map.deinit();
 
-    const s = try recurseLabel(&map, "SHOVEL");
-    print("Part 1: {f}\n", .{s});
+    try map.populate();
 
-    // var it = map.valueIterator();
-    // while (it.next()) |location| {
-    //     const loc = location.*;
-    //     print("{s}: ", .{loc.label});
+    const coord = map.get("SHOVEL");
+    print("Part 1: {f}\n", .{coord.?});
 
-    //     for (loc.instructions.items) |instruction| {
-    //         const i = indexOf(u8, instruction, ' ').?;
-    //         const match = instruction[i..];
+    const cfg = z3.Z3_mk_config();
+    defer z3.Z3_del_config(cfg);
 
-    //         var subit = map.valueIterator();
-    //         while (subit.next()) |sub| {
-    //             if (std.mem.eql(u8, sub.label, loc.label)) continue;
-    //             for (sub.*.instructions.items) |subins| {
-    //                 if (std.mem.endsWith(u8, subins, match)) {
-    //                     print("{s},", .{sub.label});
-    //                     break;
-    //                 }
-    //             }
-    //         }
-    //     }
+    const zctx = z3.Z3_mk_context(cfg);
+    defer z3.Z3_del_context(zctx);
 
-    //     print("\n", .{});
-    // }
+    const xSolver = z3.Z3_mk_solver(zctx);
+    z3.Z3_solver_inc_ref(zctx, xSolver);
+    defer z3.Z3_solver_dec_ref(zctx, xSolver);
 
-    var it = map.ids.keyIterator();
-    while (it.next()) |l| {
-        _ = recurseLabel(&map, l.*) catch {
-            continue;
-        };
+    const ySolver = z3.Z3_mk_solver(zctx);
+    z3.Z3_solver_inc_ref(zctx, ySolver);
+    defer z3.Z3_solver_dec_ref(zctx, ySolver);
+
+    for (map.instructions.items) |instruction| {
+        if (instruction.other1 != null and !map.idMap.contains(instruction.other1.?)) {
+            try map.idMap.put(gpa, instruction.other1.?, map.idMap.size);
+        }
+        if (instruction.other2 != null and !map.idMap.contains(instruction.other2.?)) {
+            try map.idMap.put(gpa, instruction.other2.?, map.idMap.size);
+        }
     }
 
-    try printMap(&map, ctx.io);
+    const int_sort = z3.Z3_mk_real_sort(zctx);
+    var variables: std.StringHashMapUnmanaged(?*z3.struct__Z3_ast) = .empty;
+    defer variables.deinit(gpa);
+
+    var symbolIt = map.idMap.keyIterator();
+    while (symbolIt.next()) |symbol| {
+        const cString = try gpa.dupeSentinel(u8, symbol.*, 0);
+        defer gpa.free(cString);
+
+        const str = z3.Z3_mk_string_symbol(zctx, cString);
+        const v = z3.Z3_mk_const(zctx, str, int_sort);
+        try variables.put(gpa, symbol.*, v);
+
+        // if (map.get(symbol.*)) |xy| {
+        //     const x = z3.Z3_mk_int(zctx, xy.x, int_sort);
+        //     const y = z3.Z3_mk_int(zctx, xy.y, int_sort);
+        //     const xeq = z3.Z3_mk_eq(zctx, v, x);
+        //     const yeq = z3.Z3_mk_eq(zctx, v, y);
+        //     z3.Z3_solver_assert(zctx, xSolver, xeq);
+        //     z3.Z3_solver_assert(zctx, ySolver, yeq);
+        // }
+    }
+
+    const two = z3.Z3_mk_real(zctx, 2, 1);
+    for (map.instructions.items) |instruction| {
+        const label = variables.get(instruction.label).?;
+
+        if (instruction.at != null) {
+            const x = z3.Z3_mk_real(zctx, instruction.at.?.x, 1);
+            const y = z3.Z3_mk_real(zctx, instruction.at.?.y, 1);
+            const xeq = z3.Z3_mk_eq(zctx, label, x);
+            const yeq = z3.Z3_mk_eq(zctx, label, y);
+            z3.Z3_solver_assert(zctx, xSolver, xeq);
+            z3.Z3_solver_assert(zctx, ySolver, yeq);
+        } else if (instruction.delta != null) {
+            const o1 = variables.get(instruction.other1.?).?;
+            const x = z3.Z3_mk_real(zctx, instruction.delta.?.x, 1);
+            const y = z3.Z3_mk_real(zctx, instruction.delta.?.y, 1);
+            const xeq = z3.Z3_mk_eq(zctx, label, z3.Z3_mk_add(zctx, 2, &[_]z3.Z3_ast{ o1, x }));
+            const yeq = z3.Z3_mk_eq(zctx, label, z3.Z3_mk_add(zctx, 2, &[_]z3.Z3_ast{ o1, y }));
+            z3.Z3_solver_assert(zctx, xSolver, xeq);
+            z3.Z3_solver_assert(zctx, ySolver, yeq);
+        } else if (instruction.other2 != null) {
+            const o1 = variables.get(instruction.other1.?).?;
+            const o2 = variables.get(instruction.other2.?).?;
+
+            const lhs = z3.Z3_mk_mul(zctx, 2, &[_]z3.Z3_ast{ two, label });
+            const rhs = z3.Z3_mk_add(zctx, 2, &[_]z3.Z3_ast{ o1, o2 });
+            const eq = z3.Z3_mk_eq(zctx, lhs, rhs);
+            z3.Z3_solver_assert(zctx, xSolver, eq);
+            z3.Z3_solver_assert(zctx, ySolver, eq);
+        }
+    }
+
+    const xStat = z3.Z3_solver_check(zctx, xSolver);
+    const yStat = z3.Z3_solver_check(zctx, ySolver);
+    if (xStat == z3.Z3_L_TRUE and yStat == z3.Z3_L_TRUE) {
+        const xModel = z3.Z3_solver_get_model(zctx, xSolver);
+        z3.Z3_model_inc_ref(zctx, xModel);
+        defer z3.Z3_model_dec_ref(zctx, xModel);
+
+        const yModel = z3.Z3_solver_get_model(zctx, ySolver);
+        z3.Z3_model_inc_ref(zctx, yModel);
+        defer z3.Z3_model_dec_ref(zctx, yModel);
+
+        const symbol = variables.get("X").?;
+        var xAst: z3.Z3_ast = null;
+        _ = z3.Z3_model_eval(zctx, xModel, symbol, true, &xAst);
+        var yAst: z3.Z3_ast = null;
+        _ = z3.Z3_model_eval(zctx, yModel, symbol, true, &yAst);
+        assert(xAst != null and yAst != null);
+
+        var x: i64 = 0;
+        _ = z3.Z3_get_numeral_int64(zctx, xAst, &x);
+        var y: i64 = 0;
+        _ = z3.Z3_get_numeral_int64(zctx, yAst, &y);
+
+        print("Part 2: {},{}\n", .{ x, y });
+    } else {
+        print("Z3 Failed: {} {}\n", .{ xStat, yStat });
+    }
 
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
@@ -517,14 +593,115 @@ test "part2" {
 
     try map.populate();
 
+    // for (map.instructions.items) |instruction| {
+    //     const condition = map.get(instruction.label) != null and (instruction.other1 == null or map.get(instruction.other1.?) != null) and (instruction.other2 == null or map.get(instruction.other2.?) != null);
+    //     if (condition) {
+    //         print("*{s}\n", .{instruction.line});
+    //     } else {
+    //         print("{s}\n", .{instruction.line});
+    //     }
+    // }
+}
+
+test "z3" {
+    const cfg = z3.Z3_mk_config();
+    defer z3.Z3_del_config(cfg);
+
+    const zctx = z3.Z3_mk_context(cfg);
+    defer z3.Z3_del_context(zctx);
+
+    const xSolver = z3.Z3_mk_solver(zctx);
+    z3.Z3_solver_inc_ref(zctx, xSolver);
+    defer z3.Z3_solver_dec_ref(zctx, xSolver);
+
+    const ySolver = z3.Z3_mk_solver(zctx);
+    z3.Z3_solver_inc_ref(zctx, ySolver);
+    defer z3.Z3_solver_dec_ref(zctx, ySolver);
+
+    var map = try LocationMap.init(testData);
+    defer map.deinit();
+
+    try map.populate();
+
     for (map.instructions.items) |instruction| {
-        const condition = map.get(instruction.label) != null and (instruction.other1 == null or map.get(instruction.other1.?) != null) and (instruction.other2 == null or map.get(instruction.other2.?) != null);
-        if (condition) {
-            print("*{s}\n", .{instruction.line});
-        } else {
-            print("{s}\n", .{instruction.line});
+        if (instruction.other1 != null and !map.idMap.contains(instruction.other1.?)) {
+            try map.idMap.put(gpa, instruction.other1.?, map.idMap.size);
+        }
+        if (instruction.other2 != null and !map.idMap.contains(instruction.other2.?)) {
+            try map.idMap.put(gpa, instruction.other2.?, map.idMap.size);
         }
     }
+
+    const int_sort = z3.Z3_mk_int_sort(zctx);
+    var variables: std.StringHashMapUnmanaged(?*z3.struct__Z3_ast) = .empty;
+    defer variables.deinit(gpa);
+
+    var symbolIt = map.idMap.keyIterator();
+    while (symbolIt.next()) |symbol| {
+        const cString = try gpa.dupeSentinel(u8, symbol.*, 0);
+        defer gpa.free(cString);
+
+        const s = z3.Z3_mk_string_symbol(zctx, cString);
+        const v = z3.Z3_mk_const(zctx, s, int_sort);
+        try variables.put(gpa, symbol.*, v);
+    }
+
+    const two = z3.Z3_mk_int(zctx, 2, int_sort);
+    for (map.instructions.items) |instruction| {
+        const label = variables.get(instruction.label).?;
+
+        if (instruction.at != null) {
+            const x = z3.Z3_mk_int(zctx, instruction.at.?.x, int_sort);
+            const y = z3.Z3_mk_int(zctx, instruction.at.?.y, int_sort);
+            const xeq = z3.Z3_mk_eq(zctx, label, x);
+            const yeq = z3.Z3_mk_eq(zctx, label, y);
+            z3.Z3_solver_assert(zctx, xSolver, xeq);
+            z3.Z3_solver_assert(zctx, ySolver, yeq);
+        } else if (instruction.delta != null) {
+            const o1 = variables.get(instruction.other1.?).?;
+            const x = z3.Z3_mk_int(zctx, instruction.delta.?.x, int_sort);
+            const y = z3.Z3_mk_int(zctx, instruction.delta.?.y, int_sort);
+            const xeq = z3.Z3_mk_eq(zctx, z3.Z3_mk_sub(zctx, 2, &[_]z3.Z3_ast{ label, o1 }), x);
+            const yeq = z3.Z3_mk_eq(zctx, z3.Z3_mk_sub(zctx, 2, &[_]z3.Z3_ast{ label, o1 }), y);
+            z3.Z3_solver_assert(zctx, xSolver, xeq);
+            z3.Z3_solver_assert(zctx, ySolver, yeq);
+        } else if (instruction.other2 != null) {
+            const o1 = variables.get(instruction.other1.?).?;
+            const o2 = variables.get(instruction.other2.?).?;
+
+            const lhs = z3.Z3_mk_mul(zctx, 2, &[_]z3.Z3_ast{ two, label });
+            const rhs = z3.Z3_mk_add(zctx, 2, &[_]z3.Z3_ast{ o1, o2 });
+            const eq = z3.Z3_mk_eq(zctx, lhs, rhs);
+            z3.Z3_solver_assert(zctx, xSolver, eq);
+            z3.Z3_solver_assert(zctx, ySolver, eq);
+        }
+    }
+
+    const xStat = z3.Z3_solver_check(zctx, xSolver);
+    const yStat = z3.Z3_solver_check(zctx, ySolver);
+    assert(xStat == z3.Z3_L_TRUE and yStat == z3.Z3_L_TRUE);
+
+    const xModel = z3.Z3_solver_get_model(zctx, xSolver);
+    z3.Z3_model_inc_ref(zctx, xModel);
+    defer z3.Z3_model_dec_ref(zctx, xModel);
+
+    const yModel = z3.Z3_solver_get_model(zctx, ySolver);
+    z3.Z3_model_inc_ref(zctx, yModel);
+    defer z3.Z3_model_dec_ref(zctx, yModel);
+
+    const symbol = variables.get("SHOVEL").?;
+    var xAst: z3.Z3_ast = null;
+    _ = z3.Z3_model_eval(zctx, xModel, symbol, true, &xAst);
+    var yAst: z3.Z3_ast = null;
+    _ = z3.Z3_model_eval(zctx, yModel, symbol, true, &yAst);
+    assert(xAst != null and yAst != null);
+
+    var x: i64 = 0;
+    _ = z3.Z3_get_numeral_int64(zctx, xAst, &x);
+    var y: i64 = 0;
+    _ = z3.Z3_get_numeral_int64(zctx, yAst, &y);
+
+    assert(x == 10185 and y == 13797);
 }
 
 // Useful stdlib functions

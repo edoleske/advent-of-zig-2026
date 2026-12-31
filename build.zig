@@ -4,6 +4,8 @@ const CompileStep = std.Build.Step.Compile;
 const ResolvedTarget = std.Build.ResolvedTarget;
 const Optimize = std.builtin.Optimize;
 
+const Translator = @import("translate_c").Translator;
+
 /// set this to true to link libc
 const should_link_libc = false;
 
@@ -29,6 +31,8 @@ pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
     const mode = b.standardOptimizeOption(.{});
 
+    const translate_c = b.dependency("translate_c", .{});
+
     const install_all = b.step("install_all", "Install all days");
     const run_all = b.step("run_all", "Run all days");
 
@@ -46,12 +50,20 @@ pub fn build(b: *Build) void {
         const zigFile = b.fmt("src/{s}.zig", .{dayString});
 
         const exe = b.addExecutable(.{ .name = dayString, .root_module = makeModule(b, zigFile, target, mode) });
+        const build_test = b.addTest(.{ .root_module = makeModule(b, zigFile, target, mode) });
+
+        if (day == 7) {
+            const header: Translator = .init(translate_c, .{ .c_source_file = b.path("src/z.h"), .target = target, .optimize = mode, .default_init = false, .warnings = .@"error" });
+            exe.root_module.addImport("z", header.mod);
+            exe.root_module.linkSystemLibrary("z3", .{});
+            build_test.root_module.addImport("z", header.mod);
+            build_test.root_module.linkSystemLibrary("z3", .{});
+        }
+
         linkObject(b, exe);
+        linkObject(b, build_test);
 
         const install_cmd = b.addInstallArtifact(exe, .{});
-
-        const build_test = b.addTest(.{ .root_module = makeModule(b, zigFile, target, mode) });
-        linkObject(b, build_test);
 
         const run_test = b.addRunArtifact(build_test);
 
