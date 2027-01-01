@@ -15,6 +15,8 @@ const Region = struct {
     data: []const u8,
     width: usize,
     height: usize,
+    goalRow: usize,
+    goalCol: usize,
 
     pub fn deinit(self: *Region) void {
         gpa.free(self.data);
@@ -25,6 +27,12 @@ const Region = struct {
             print("{s}\n", .{self.data[i * self.width ..][0..self.width]});
         }
         print("\n", .{});
+    }
+
+    pub fn goalDistance(self: *const Region, index: usize) usize {
+        const horizontal = self.goalCol - index % self.width % (self.goalCol + 1);
+        const vertical = if (index < self.goalCol * self.width) self.goalRow - @divTrunc(index, self.width) else 0;
+        return horizontal + vertical;
     }
 
     pub fn minSteps(self: *const Region) !usize {
@@ -63,14 +71,25 @@ const Region = struct {
 
         unreachable;
     }
+
+    pub fn getPositions(self: *const Region, char: u8) !State {
+        var indices: List(usize) = .empty;
+        errdefer indices.deinit(gpa);
+
+        for (0..self.data.len) |i| {
+            if (self.data[i] == char) try indices.append(gpa, i);
+        }
+
+        return indices.toOwnedSlice(gpa);
+    }
 };
 
-fn parseRegions(str: []const u8) !std.ArrayList(Region) {
-    var regions: std.ArrayList(Region) = .empty;
+fn parseRegions(str: []const u8) !List(Region) {
+    var regions: List(Region) = .empty;
     errdefer regions.deinit(gpa);
 
     var width: ?usize = null;
-    var buffer: std.ArrayList([]const u8) = .empty;
+    var buffer: List([]const u8) = .empty;
     defer buffer.deinit(gpa);
 
     var lines = tokenizeAny(u8, str, "\r\n");
@@ -78,7 +97,10 @@ fn parseRegions(str: []const u8) !std.ArrayList(Region) {
         try buffer.append(gpa, line);
 
         if (std.mem.allEqual(u8, line, '#') and width != null) {
-            var region: Region = .{ .data = try std.mem.join(gpa, "", buffer.items), .width = width.?, .height = buffer.items.len };
+            const slice = try std.mem.join(gpa, "", buffer.items);
+            const goal = indexOf(u8, slice, 'S').?;
+
+            var region: Region = .{ .data = slice, .width = width.?, .height = buffer.items.len, .goalRow = @divTrunc(goal, width.?), .goalCol = goal % width.? };
             errdefer region.deinit();
 
             try regions.append(gpa, region);
@@ -91,6 +113,94 @@ fn parseRegions(str: []const u8) !std.ArrayList(Region) {
     }
 
     return regions;
+}
+
+const State = []const usize;
+
+const StateContext = struct {
+    pub fn hash(self: @This(), state: State) u64 {
+        _ = self;
+
+        var hasher = std.hash.Wyhash.init(0);
+        std.hash.autoHashStrat(&hasher, state, .Deep);
+        return hasher.final();
+    }
+
+    pub fn eql(self: @This(), a: State, b: State) bool {
+        _ = self;
+        return std.mem.eql(usize, a, b);
+    }
+};
+
+const Node = struct {
+    state: State,
+    steps: u32,
+    f: u32,
+
+    pub fn init(region: *const Region, state: State, steps: u32) Node {
+        var cost: u32 = 0;
+
+        for (state) |i| {
+            const distance: u32 = @truncate(region.goalDistance(i));
+            if (distance > cost) cost = distance;
+        }
+
+        return .{ .state = state, .steps = steps, .f = cost };
+    }
+};
+
+fn heuristic(_: void, a: Node, b: Node) std.math.Order {
+    return std.math.order(a.steps + a.f, b.steps + b.f);
+}
+
+fn jointPathfind(region: *const Region) !?u32 {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const start = try region.getPositions('@');
+    defer gpa.free(start);
+
+    const goals = try region.getPositions('S');
+    defer gpa.free(goals);
+
+    var queue: std.PriorityQueue(Node, void, heuristic) = .empty;
+    defer queue.deinit(aa);
+
+    const startCopy = try aa.dupe(usize, start);
+    try queue.push(aa, Node.init(region, startCopy, 0));
+
+    var visited: std.HashMapUnmanaged(State, u32, StateContext, std.hash_map.default_max_load_percentage) = .empty;
+    defer visited.deinit(aa);
+
+    var buffer: List(usize) = .empty;
+    defer buffer.deinit(aa);
+
+    while (queue.pop()) |node| {
+        if (std.mem.eql(usize, node.state, goals)) return node.steps;
+
+        for ([_]i32{ 1, -1, @intCast(region.width), -@as(i32, @intCast(region.width)) }) |offset| {
+            buffer.clearRetainingCapacity();
+            for (node.state) |i| {
+                const neighbor: usize = @intCast(@as(i32, @intCast(i)) + offset);
+                const newPos = if (region.data[neighbor] == '#') i else neighbor;
+                try buffer.append(aa, newPos);
+            }
+
+            const newCost = node.steps + 1;
+            if (visited.getEntry(buffer.items)) |e| {
+                if (node.steps + 1 >= e.value_ptr.*) continue;
+                e.value_ptr.* = newCost;
+                try queue.push(aa, Node.init(region, e.key_ptr.*, newCost));
+            } else {
+                const neighborState = try aa.dupe(usize, buffer.items);
+                try visited.put(aa, neighborState, newCost);
+                try queue.push(aa, Node.init(region, neighborState, newCost));
+            }
+        }
+    }
+
+    return visited.get(goals);
 }
 
 pub fn main(ctx: std.process.Init) !void {
@@ -113,6 +223,15 @@ pub fn main(ctx: std.process.Init) !void {
 
     print("Part 1: {}\n", .{r1});
 
+    var r2: u32 = 1;
+    for (regions.items) |region| {
+        const distance = try jointPathfind(&region);
+
+        r2 *= distance.?;
+    }
+
+    print("Part 2: {}\n", .{r2});
+
     const end = std.Io.Clock.now(.awake, io);
     print("{s}: {} ms\n", .{ @src().file, start.durationTo(end).toMilliseconds() });
 }
@@ -132,6 +251,25 @@ test "part1" {
         result *= steps;
     }
     assert(result == 48384);
+}
+
+test "part2" {
+    var regions = try parseRegions(testData);
+    defer {
+        for (regions.items) |*region| {
+            region.deinit();
+        }
+        regions.deinit(gpa);
+    }
+
+    var result: u32 = 1;
+    for (regions.items) |region| {
+        const distance = try jointPathfind(&region);
+
+        result *= distance.?;
+    }
+
+    assert(result == 11424);
 }
 
 // Useful stdlib functions
